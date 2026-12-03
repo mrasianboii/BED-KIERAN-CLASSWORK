@@ -1,19 +1,13 @@
 const express = require("express");
 const sql = require("mssql");
+const dbConfig = require("./dbConfig");
 const app = express();
-require("dotenv").config();
-
-
+app.use(express.json());  
 const port = 3000;
 
 // Lets routes read JSON sent in the request body as req.body.
 // This line must come before the routes.
 app.use(express.json());
-
-// Session 1 OAL: the first two routes.
-app.get("/", (req, res) => {
-  res.send("Hello from bookcat-api!");
-});
 
 const categories = [
   { id: 1, name: "Fiction" },
@@ -27,22 +21,11 @@ app.get("/categories", (req, res) => {
 
 // ---------------------------------------------------------------------
 // Session 2 IPL: routes that read and write the Author table in the
-// NP Bookstore database (AuthorID smallint, Name varchar(50)).
+// NPBookstore database (AuthorID smallint, Name varchar(50)).
 // Every route follows the same shape:
 //   read the request, connect, run the query, send a response,
 //   and always close the connection in finally.
 // ---------------------------------------------------------------------
-
-const dbConfig = {
-  server: process.env.DB_SERVER,
-  database: process.env.DB_DATABASE,
-  user: process.env.DB_USER,
-  password: process.env.DB_PASSWORD,
-  port: parseInt(process.env.DB_PORT) || 1433,
-  options: {
-    trustServerCertificate: true, // local development
-  },
-};
 
 // GET /authors: all authors.
 app.get("/authors", async (req, res) => {
@@ -207,38 +190,196 @@ app.delete("/authors/:id", async (req, res) => {
 });
 
 app.post("/echo/:id", (req, res) => {
-    console.log(req.params);
-    console.log(req.query);
-    console.log(req.body);
+  console.log(req.params);
+  console.log(req.query);
+  console.log(req.body);
 
-    res.json({
-        params: req.params,
-        query: req.query,
-        body: req.body
-    });
+  res.json({
+    params: req.params,
+    query: req.query,
+    body: req.body,
+  });
 });
+
 // GET all contracts
 app.get("/contracts", async (req, res) => {
-    let connection;
+  let connection;
 
-    try {
-        connection = await sql.connect(dbConfig);
+  try {
+    connection = await sql.connect(dbConfig);
 
-        const result = await connection.request().query(
-            "SELECT * FROM Contract"
-        );
+    const result = await connection.request().query("SELECT * FROM Contract");
 
-        res.status(200).json(result.recordset);
+    res.status(200).json(result.recordset);
+  } catch (error) {
+    console.log(error);
+    res.status(500).json({ message: "Error retrieving contracts" });
+  } finally {
+    if (connection) {
+      await connection.close();
     }
-    catch (error) {
-        console.log(error);
-        res.status(500).json({ message: "Error retrieving contracts" });
+  }
+});
+
+// GET all books
+app.get("/books", async (req, res) => {
+  let connection;
+  try {
+    connection = await sql.connect(dbConfig);
+    const result = await connection
+      .request()
+      .query("SELECT ISBN, Title, YearPublish, PublisherID, BookCat FROM Book");
+    res.status(200).json(result.recordset);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Database error" });
+  } finally {
+    if (connection) await connection.close();
+  }
+});
+
+
+// GET one book by ISBN
+app.get("/books/:isbn", async (req, res) => {
+  let connection;
+
+  try {
+    connection = await sql.connect(dbConfig);
+
+    const request = connection.request();
+    request.input("isbn", sql.Char(10), req.params.isbn);
+
+    const result = await request.query(
+      "SELECT ISBN, Title, YearPublish, PublisherID, BookCat FROM Book WHERE ISBN = @isbn"
+    );
+
+    if (result.recordset.length === 0) {
+      return res.status(404).json({ error: "Not found" });
     }
-    finally {
-        if (connection) {
-            await connection.close();
-        }
+
+    res.status(200).json(result.recordset[0]);
+
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Database error" });
+
+  } finally {
+    if (connection) await connection.close();
+  }
+});
+
+
+// POST a new book and its author, in one transaction
+app.post("/books", async (req, res) => {
+  const { isbn, title, yearPublish, publisherId, bookCat, authorId } = req.body;
+
+  let connection;
+  let transaction;
+
+  try {
+    connection = await sql.connect(dbConfig);
+
+    transaction = new sql.Transaction(connection);
+    await transaction.begin();
+
+    const bookRequest = transaction.request();
+
+    bookRequest.input("isbn", sql.Char(10), isbn);
+    bookRequest.input("title", sql.VarChar(200), title);
+    bookRequest.input("yearPublish", sql.Char(4), yearPublish);
+    bookRequest.input("publisherId", sql.SmallInt, publisherId);
+    bookRequest.input("bookCat", sql.Char(2), bookCat);
+
+    const bookResult = await bookRequest.query(
+      "INSERT INTO Book (ISBN, Title, YearPublish, PublisherID, BookCat) " +
+      "OUTPUT INSERTED.* VALUES (@isbn, @title, @yearPublish, @publisherId, @bookCat)"
+    );
+
+    const authorRequest = transaction.request();
+
+    authorRequest.input("isbn", sql.Char(10), isbn);
+    authorRequest.input("authorId", sql.SmallInt, authorId);
+
+    await authorRequest.query(
+      "INSERT INTO BookAuthor (ISBN, AuthorID) VALUES (@isbn, @authorId)"
+    );
+
+    await transaction.commit();
+
+    res.status(201).json(bookResult.recordset[0]);
+
+  } catch (err) {
+    console.error(err);
+
+    if (transaction) {
+      try {
+        await transaction.rollback();
+      } catch (rollbackErr) {
+        console.error(rollbackErr);
+      }
     }
+
+    res.status(500).json({ error: "Database error" });
+
+  } finally {
+    if (connection) await connection.close();
+  }
+});
+
+app.get('/books', async (req, res) => {
+  let connection;
+  try {
+    connection = await sql.connect(dbConfig);
+    const result = await connection
+      .request()
+      .query('SELECT ISBN, Title, YearPublish, PublisherID, BookCat FROM Book');
+    res.status(200).json(result.recordset);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  } finally {
+    if (connection) await connection.close();
+  }
+});
+
+app.post('/books', async (req, res) => {
+  const { isbn, title, yearPublish, publisherId, bookCat, authorId } = req.body;
+  let connection;
+  let transaction;
+  try {
+    connection = await sql.connect(dbConfig);
+    transaction = new sql.Transaction(connection);
+    await transaction.begin();
+
+    const bookRequest = transaction.request();
+    bookRequest.input('isbn', sql.Char(10), isbn);
+    bookRequest.input('title', sql.VarChar(200), title);
+    bookRequest.input('yearPublish', sql.Char(4), yearPublish);
+    bookRequest.input('publisherId', sql.SmallInt, publisherId);
+    bookRequest.input('bookCat', sql.Char(2), bookCat);
+    const bookResult = await bookRequest.query(
+      'INSERT INTO Book (ISBN, Title, YearPublish, PublisherID, BookCat) ' +
+      'OUTPUT INSERTED.* VALUES (@isbn, @title, @yearPublish, @publisherId, @bookCat)'
+    );
+
+    const authorRequest = transaction.request();
+    authorRequest.input('isbn', sql.Char(10), isbn);
+    authorRequest.input('authorId', sql.SmallInt, authorId);
+    await authorRequest.query(
+      'INSERT INTO BookAuthor (ISBN, AuthorID) VALUES (@isbn, @authorId)'
+    );
+
+    await transaction.commit();
+    res.status(201).json(bookResult.recordset[0]);
+  } catch (err) {
+    console.error(err);
+    if (transaction) {
+      try { await transaction.rollback(); } catch (rollbackErr) { console.error(rollbackErr); }
+    }
+    res.status(500).json({ error: 'Database error' });
+  } finally {
+    if (connection) await connection.close();
+  }
 });
 
 app.listen(port, () => {
