@@ -382,6 +382,69 @@ app.post('/books', async (req, res) => {
   }
 });
 
+app.get('/books/:isbn/copies/:copyNo', async (req, res) => {
+  const isbn = req.params.isbn;
+  const copyNo = parseInt(req.params.copyNo);
+  let connection;
+  try {
+    connection = await sql.connect(dbConfig);
+    const result = await connection.request()
+      .input('isbn', sql.Char(10), isbn)
+      .input('copyNo', sql.TinyInt, copyNo)
+      .query('SELECT ISBN, CopyNo, RentalRate, Status FROM BookCopy WHERE ISBN = @isbn AND CopyNo = @copyNo');
+    if (result.recordset.length === 0) return res.status(404).json({ error: 'Not found' });
+    res.status(200).json(result.recordset[0]);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  } finally {
+    if (connection) await connection.close();
+  }
+});
+
+
+app.put('/books/:isbn/copies/:copyNo', async (req, res) => {
+  const isbn = req.params.isbn;
+  const copyNo = parseInt(req.params.copyNo);
+  const { rentalRate } = req.body;
+  let connection;
+  try {
+    connection = await sql.connect(dbConfig);
+    const result = await connection.request()
+      .input('isbn', sql.Char(10), isbn)
+      .input('copyNo', sql.TinyInt, copyNo)
+      .input('rentalRate', sql.SmallMoney, rentalRate)
+      .query('UPDATE BookCopy SET RentalRate = @rentalRate OUTPUT INSERTED.* WHERE ISBN = @isbn AND CopyNo = @copyNo');
+    if (result.rowsAffected[0] === 0) return res.status(404).json({ error: 'Not found' });
+    res.status(200).json(result.recordset[0]);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  } finally {
+    if (connection) await connection.close();
+  }
+});
+
+app.delete('/books/:isbn/copies/:copyNo', async (req, res) => {
+  const isbn = req.params.isbn;
+  const copyNo = parseInt(req.params.copyNo);
+  let connection;
+  try {
+    connection = await sql.connect(dbConfig);
+    const result = await connection.request()
+      .input('isbn', sql.Char(10), isbn)
+      .input('copyNo', sql.TinyInt, copyNo)
+      .query('DELETE FROM BookCopy WHERE ISBN = @isbn AND CopyNo = @copyNo');
+    if (result.rowsAffected[0] === 0) return res.status(404).json({ error: 'Not found' });
+    res.status(204).send();
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Database error' });
+  } finally {
+    if (connection) await connection.close();
+  }
+});
+
 app.listen(port, () => {
   console.log(`bookcat-api listening on http://localhost:${port}`);
 });
